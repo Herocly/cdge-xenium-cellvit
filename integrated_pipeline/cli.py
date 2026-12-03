@@ -12,6 +12,7 @@ from pathlib import Path
 from .config import load, run_name, jsonable
 from .stages import molecular, convert, validate, assemble
 from .audit import inspect_sample
+from .prepare import prepare_samples
 
 
 def check_assembled(dataset: Path, patch_size: int) -> None:
@@ -26,9 +27,14 @@ def check_assembled(dataset: Path, patch_size: int) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("--stage", choices=("all", "preflight", "molecular", "convert", "check", "assemble", "train", "evaluate", "smoke"), default="all")
+    parser.add_argument("--stage", choices=("all", "prepare", "preflight", "molecular", "convert", "check", "assemble", "train", "evaluate", "smoke"), default="all")
     args = parser.parse_args()
     config = load(args.config)
+    if args.stage == "prepare":
+        report = prepare_samples(config)
+        if any(item["problems"] for item in report.values()):
+            raise SystemExit(1)
+        return
     if args.stage == "all" and not config.get("cellvit", {}).get("external_test_dataset"):
         raise ValueError("--stage all requires cellvit.external_test_dataset; run individual stages first")
     if args.stage in ("preflight", "all"):

@@ -37,7 +37,7 @@ def load(path: Path) -> dict:
     if not raw["samples"]:
         raise ValueError("No samples configured")
     root = path.parent
-    for key in ("output_root", "hest_dir", "cdge_root", "image_python", "analysis_python", "cnv_python", "cellvit_python", "cellvit_config"):
+    for key in ("output_root", "hest_dir", "cdge_root", "image_python", "analysis_python", "cnv_python", "cellvit_python", "trident_python", "cellvit_config"):
         if key in raw:
             raw[key] = resolve(root, raw[key])
     for key in ("pretrained_checkpoint", "external_test_dataset"):

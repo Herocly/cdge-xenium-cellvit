@@ -4,6 +4,8 @@ output_root: ../runs_integrated
 hest_dir: /path/to/hest_data
 cdge_root: ../vendor/CDGE
 image_python: ../envs/image/.venv/bin/python
+# Required by --stage prepare only when patch coordinates are missing:
+# trident_python: /path/to/trident/environment/bin/python
 analysis_python: ../envs/analysis/.venv/bin/python
 cnv_python: ../envs/cnv/.venv/bin/python
 cellvit_python: ../envs/cellvit/.venv/bin/python

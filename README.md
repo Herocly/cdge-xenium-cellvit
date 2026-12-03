@@ -77,6 +77,33 @@ ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
 
 ### Phase A: Offline HEST Raw-Data Preparation
 
+For several TENX samples, use the **same YAML** as the integrated pipeline. Copy `configs/integrated.example.yaml`, set `hest_dir`, list the sample IDs under `samples`, and set `trident_python` to the Python interpreter of an installed TRIDENT environment if coordinates need to be generated. Then run one command:
+
+For example, the YAML can list multiple slides (the split shown here is only for preparing files; set the study split before training):
+
+```yaml
+hest_dir: /mnt/workspace/users/emanuele.carelli/temp_data/hest_data_eval
+trident_python: /path/to/trident/environment/bin/python
+samples:
+  - sample_id: TENX94
+    organ: Breast
+    cohort: breast_predesigned
+    split: train
+  - sample_id: TENX95
+    organ: Breast
+    cohort: breast_predesigned
+    split: train
+```
+
+```bash
+cp configs/integrated.example.yaml configs/my_experiment.yaml
+# Edit hest_dir, trident_python, and samples in configs/my_experiment.yaml.
+envs/cellvit/.venv/bin/python run_pipeline.py \
+  --config configs/my_experiment.yaml --stage prepare
+```
+
+`prepare` handles the samples sequentially in YAML order. It creates `proc_adata/<ID>.h5ad` and `coordinates/patches/<ID>_patches.h5` for each sample, checks existing outputs before reusing them, continues to the next sample after a failure, and exits nonzero if any sample has a problem. It never removes symlinks; Ema must check and remove any incorrect links himself. The individual commands below remain available for one-sample work.
+
 #### Step A1: Build the cell-level expression file (`proc_adata/<ID>.h5ad`)
 
 ```bash
@@ -122,13 +149,9 @@ envs/image/.venv/bin/python tools/inspect_hest_input.py \
 
 ### Phase B: Configure and Run Integrated Preprocessing
 
-Copy the example configuration and update `hest_dir`, `samples`, and `cellvit` settings (paths in YAML are resolved relative to the YAML file itself unless absolute):
+Use the same configuration from `--stage prepare`. Update `cellvit` settings when you are ready for training. Paths in YAML are resolved relative to the YAML file itself unless absolute. Do not copy the example over your edited YAML again.
 
-```bash
-cp configs/integrated.example.yaml configs/my_experiment.yaml
-```
-
-For an initial single-sample check, keep only `TENX94` in `samples` with `organ: Breast`, a `cohort` ID, and `split: train` (a single-sample `preflight` will emit a warning that both `train` and `val` cohorts are not yet present, while still validating the sample).
+For an initial single-sample check, keep only `TENX94` in `samples` with `organ: Breast`, a `cohort` ID, and `split: train` (a single-sample `preflight` will emit a warning that both `train` and `val` cohorts are not yet present, while still validating the sample). For a batch, keep all prepared samples in this list.
 
 Run the preprocessing stages sequentially from the repository root:
 
