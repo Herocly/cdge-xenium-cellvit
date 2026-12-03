@@ -1,4 +1,4 @@
-# Copy this file and replace paths/sample IDs. Paths are relative to THIS file.
+# Example configuration. Relative paths are resolved from this file.
 experiment_id: hest_comparison_ours
 output_root: ../runs_integrated
 hest_dir: /path/to/hest_data

@@ -34,8 +34,7 @@ Recommended next steps on the Linux server:
 2. Run `uv sync --project envs/cnv --locked --python 3.11`.
 3. For HEST patch export, run `uv sync --project envs/image --locked --python 3.10`.
 4. Run `bash scripts/install.sh`, then `bash scripts/check_install.sh` from
-   the repository root. Use `configs/integrated.example.yaml` for HEST inputs;
-   the removed historical server wrapper is not needed on a new machine.
+   the repository root. Use the existing experiment YAML for HEST inputs.
 5. Compare a complete run with historical outputs before claiming parity.
 
 The unversioned `matplotlib` and `scvelo` dependencies are fixed by the

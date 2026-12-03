@@ -197,7 +197,7 @@ envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage evaluat
 
 ## 4. Compare Bottom-up and our method
 
-Use [configs/integrated.example.yaml](configs/integrated.example.yaml) for our molecular labels and [configs/integrated.bottomup.example.yaml](configs/integrated.bottomup.example.yaml) for the teacher's Bottom-up labels (`teacher_labeled_h5ad`). Keep the same HEST samples, H&E images, nucleus polygons, Train/Validation cohort split, CellViT checkpoint, and training hyperparameters across both runs, giving each its own `experiment_id`.
+Run our method with the existing experiment YAML. For a separate teacher Bottom-up comparison, see [configs/integrated.bottomup.example.yaml](configs/integrated.bottomup.example.yaml) for the `teacher_labeled_h5ad` setting. Keep the same HEST samples, H&E images, nucleus polygons, Train/Validation cohort split, CellViT checkpoint, and training hyperparameters across both runs, giving each its own `experiment_id`.
 
 Record the `Neoplastic` / `Inflammatory` / `Connective_tissue` / `Epithelial` / `Unknown` counts and how many nuclei enter training, then evaluate both models on the same external test dataset.
 
