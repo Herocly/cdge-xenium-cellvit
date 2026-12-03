@@ -18,6 +18,28 @@ Open `configs/my_experiment.yaml`. Set `hest_dir` to your HEST folder. List ever
 - `cohort` is your name for the original data source. Samples from the same source stay together when you split Train and Validation.
 - `split` is `train` or `val`. Put each cohort entirely in one split. Use separate cohorts for Train and Validation.
 
+## Prepare downloaded HEST Xenium files
+
+Downloading a HEST sample gives you `st/`, `transcripts/`, `xenium_seg/`, `wsis/`, and `metadata/`. The `st/<ID>.h5ad` file contains spatial spots. It is **not** the cell-level `proc_adata/<ID>.h5ad` required by this pipeline. Do not link `proc_adata` to `st`. If you already made that link, remove the link itself before preparing the sample; keep the downloaded `st/` directory.
+
+For each sample, create the cell-level count input from HEST transcripts. This uses the teacher's cell/gene aggregation and the same minimum 10 genes per cell and 20 cells per gene filters. It checks cell IDs against the registered Xenium nuclei and refuses to replace an existing file. Run from the repository root, changing the HEST path and sample ID:
+
+```bash
+envs/image/.venv/bin/python tools/prepare_hest_source.py \
+  --hest-dir /path/to/hest_data --sample-id TENX94
+```
+
+This creates `/path/to/hest_data/proc_adata/TENX94.h5ad` with integer raw counts in `layers['counts']`. The molecular stage will perform its own label-free normalization and clustering. You need `transcripts/TENX94_transcripts.parquet` and `xenium_seg/TENX94_xenium_nucleus_seg.parquet`; `st/TENX94.h5ad` is not used by this command.
+
+Patch coordinates are a separate preparation step. The teacher used TRIDENT's HEST tissue segmentation with 40× magnification and 256-pixel patches. Install [TRIDENT](https://github.com/mahmoodlab/TRIDENT) in a separate Python 3.10/3.11 environment, then run its Python with our one-sample wrapper:
+
+```bash
+/path/to/trident/python tools/prepare_hest_patch_coordinates.py \
+  --hest-dir /path/to/hest_data --sample-id TENX94 --gpu 0
+```
+
+This creates `coordinates/patches/TENX94_patches.h5`. It requires `wsis/TENX94.tif` and a GPU for the HEST tissue model. The downloaded HEST `patches/TENX94.h5` holds spot image patches; linking it into `coordinates/patches/` does not perform this step. Both preparation commands operate on one sample and refuse to replace an existing output. After they finish, run `preflight` below.
+
 ## Make labels and image patches
 
 Run these commands with the same YAML file:
