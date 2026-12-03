@@ -1,12 +1,12 @@
 # CDGE Xenium to CellViT
 
-This repository integrates **HEST Xenium spatial transcriptomics**, **cell-level molecular labeling**, and **CellViT-256** training/evaluation. It starts from HEST Xenium files already on your server, converts raw transcripts and WSI tissue into registered cell-level inputs and labeled H&E patches, and trains CellViT with an `Unknown`-aware loss adapter. It does not download HEST data or pretrained weights.
+This repository prepares downloaded HEST Xenium data, assigns molecular cell labels, and converts H&E images and nucleus segmentations into CellViT training data.
 
 ---
 
 ## 1. Set up the repository
 
-You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/), Python 3.10 and 3.11, and local HEST files. The install script creates four isolated virtual environments (`envs/analysis`, `envs/cnv`, `envs/image`, and `envs/cellvit`). It does not install TRIDENT; see Step A2 below if a sample has no usable patch-coordinate file.
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/), Python 3.10 and 3.11, and downloaded HEST files. The install script creates the analysis, CNV, image, and CellViT environments. Install TRIDENT separately if patch coordinates need to be generated (Step A2).
 
 ```bash
 git clone https://github.com/Herocly/cdge-xenium-cellvit.git cdge-xenium-cellvit
@@ -18,16 +18,11 @@ bash scripts/install.sh
 bash scripts/check_install.sh
 ```
 
-If you already cloned the repository, run `git pull` instead of cloning again.
-
 ---
 
 ## 2. Preprocessing Overview
 
-Preprocessing is split into two phases:
-
-1. **Offline HEST Raw-Data Preparation (one-time per sample):** Converts raw HEST transcripts into filtered cell-level count matrices (`proc_adata/<ID>.h5ad`) and extracts tissue patch coordinates from the H&E WSI (`coordinates/patches/<ID>_patches.h5`).
-2. **Integrated Pipeline Preprocessing (`preflight` → `molecular` → `convert` → `check` → `assemble`):** Builds label-free spatial AnnData, runs molecular cell-type labeling, rasterizes HEST nucleus polygons into 256×256 CellViT PNG/NPY patches, audits every pair, and assembles cohort-separated `fold0` (train) / `fold1` (val) datasets.
+First, `prepare` builds cell-level counts and H&E patch coordinates. Then `preflight → molecular → convert → check → assemble` produces the labeled CellViT dataset.
 
 ```
 Raw HEST files
@@ -47,19 +42,19 @@ Integrated Pipeline (run_pipeline.py)
 
 ### Expected HEST Directory Layout
 
-Set `HEST_DIR` to the shared HEST root containing these directories:
+Use this HEST directory layout:
 
 ```text
 <HEST_DIR>/
-  transcripts/<ID>_transcripts.parquet         # Raw transcript table (cell_id, feature_name)
-  xenium_seg/<ID>_xenium_nucleus_seg.parquet   # Nucleus polygons indexed by Xenium cell_id (WSI pixels)
-  wsis/<ID>.tif                                # Registered H&E WSI with valid MPP metadata
-  metadata/<ID>.json                           # Sample metadata containing "tissue" or "organ"
-  proc_adata/<ID>.h5ad                         # Generated in Step 2.1 (per-cell raw counts)
-  coordinates/patches/<ID>_patches.h5          # Generated in Step 2.2 (/coords Nx2 array)
+  transcripts/<ID>_transcripts.parquet         # Downloaded transcripts
+  xenium_seg/<ID>_xenium_nucleus_seg.parquet   # Downloaded nucleus polygons
+  wsis/<ID>.tif                                # Downloaded H&E WSI
+  metadata/<ID>.json                           # Downloaded sample metadata
+  proc_adata/<ID>.h5ad                         # Generated cell-level counts
+  coordinates/patches/<ID>_patches.h5          # Generated H&E patch coordinates
 ```
 
-Verify the four raw input files for a sample (e.g., `TENX94`) before starting:
+Check the downloaded files, for example TENX94:
 
 ```bash
 HEST_DIR=/path/to/hest_data
@@ -69,22 +64,20 @@ ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
        "$HEST_DIR/metadata/TENX94.json"
 ```
 
-> **Important pitfalls to avoid:**
-> - **`st/<ID>.h5ad` is NOT cell-level input:** HEST's `st/` directory holds spatial spots. If `proc_adata` is a symlink to `st` (check with `ls -ld "$HEST_DIR/proc_adata"` and `readlink "$HEST_DIR/proc_adata"`), remove **only the symlink** via `unlink "$HEST_DIR/proc_adata"`—never delete `st/`.
-> - **`patches/<ID>.h5` is NOT patch coordinates:** HEST's `patches/` holds spot image crops. Linking it into `coordinates/patches/` will not produce the `/coords` array expected by this pipeline.
+HEST's `st/<ID>.h5ad` and `patches/<ID>.h5` contain spot-level data. The pipeline uses cell-level counts in `proc_adata/` and tissue patch coordinates in `coordinates/patches/`. If `proc_adata` points to `st`, inspect the link with `readlink "$HEST_DIR/proc_adata"`, then remove the link with `unlink "$HEST_DIR/proc_adata"` before preparing data.
 
 ---
 
 ### Phase A: Offline HEST Raw-Data Preparation
 
-Use Ema's existing experiment YAML for every stage. It already lists the samples and HEST root. If a sample is missing patch coordinates, the only additional setting needed for preparation is `trident_python`, pointing to the Python environment where TRIDENT is installed. Set `CONFIG` to the path of that existing YAML, then run:
+Use the existing experiment YAML for all stages. Set `trident_python` there if patch coordinates are missing.
 
 ```bash
 CONFIG=/path/to/your/existing-experiment.yaml
 envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage prepare
 ```
 
-`prepare` handles the samples sequentially in YAML order. It creates `proc_adata/<ID>.h5ad` and `coordinates/patches/<ID>_patches.h5` for each sample, checks existing outputs before reusing them, continues to the next sample after a failure, and exits nonzero if any sample has a problem. It never removes symlinks; Ema must check and remove any incorrect links himself. The individual commands below remain available for one-sample work.
+`prepare` processes the samples in YAML order, reuses valid outputs, and reports failures by sample. The commands below run preparation for one sample.
 
 #### Step A1: Build the cell-level expression file (`proc_adata/<ID>.h5ad`)
 
@@ -93,16 +86,11 @@ envs/image/.venv/bin/python tools/prepare_hest_source.py \
   --hest-dir "$HEST_DIR" --sample-id TENX94
 ```
 
-What `prepare_hest_source.py` does:
-- Reads only `cell_id` and `feature_name` from `transcripts/<ID>_transcripts.parquet` to keep memory usage low.
-- Drops unassigned transcripts (`cell_id` equal to `-1`, `"-1"`, or empty) and aggregates counts into a sparse `(cells × genes)` matrix.
-- Applies the teacher's quality filters: **`min_genes >= 10` per cell**, then **`min_cells >= 20` per gene**.
-- Checks that at least `90%` (`--minimum-match 0.9`) of remaining `cell_id`s exist in `xenium_seg/<ID>_xenium_nucleus_seg.parquet`.
-- Writes `proc_adata/<ID>.h5ad` with integer raw counts in both `X` and `layers["counts"]` (normalization and clustering are deferred to the `molecular` stage). Refuses to overwrite an existing file or symlink.
+This script counts transcripts per cell and gene, removes unassigned transcripts, applies the teacher's filters (`min_genes >= 10`, then `min_cells >= 20`), and checks at least 90% of cell IDs against `xenium_seg`. It writes raw counts to `proc_adata/<ID>.h5ad` in `X` and `layers["counts"]`.
 
 #### Step A2: Extract H&E patch coordinates (`coordinates/patches/<ID>_patches.h5`)
 
-If `coordinates/patches/<ID>_patches.h5` already exists with a nonempty `N×2` `/coords` array, `prepare` reuses it and does not need TRIDENT. An existing invalid file is reported as an error, not overwritten. If the file is missing, install [Mahmood Lab TRIDENT](https://github.com/mahmoodlab/TRIDENT) in a Python environment with a working GPU. From this repository's root, one way to follow its source-install instructions using the already required `uv` is:
+If the coordinate file is missing, install [TRIDENT](https://github.com/mahmoodlab/TRIDENT) from the repository root:
 
 ```bash
 git clone https://github.com/mahmoodlab/TRIDENT.git ../TRIDENT
@@ -111,21 +99,18 @@ uv pip install --python envs/trident/.venv/bin/python -e ../TRIDENT
 envs/trident/.venv/bin/python -c "import torch; from trident import load_wsi; from trident.segmentation_models import segmentation_model_factory; assert torch.cuda.is_available(), 'TRIDENT GPU unavailable'"
 ```
 
-If TRIDENT is already installed elsewhere, use that environment instead. In the existing experiment YAML, set `trident_python` to the **absolute path** of its `bin/python` (for the commands above, `<repository-absolute-path>/envs/trident/.venv/bin/python`). The repository's `install.sh` and `check_install.sh` do not install or check this optional environment. An import and GPU check does not prove that tissue segmentation succeeds on a particular WSI; confirm the generated coordinates with Step A3. The preparation script uses the teacher's settings: HEST tissue segmentation (`model_name="hest"`, `confidence_thresh=0.5`, `holes_are_tissue=True`), `40×` magnification, and `256`-pixel patches. To run it for one sample directly:
+Set `trident_python` in the existing YAML to the absolute path of `envs/trident/.venv/bin/python`, or to an existing TRIDENT environment. The script uses the teacher's HEST tissue segmentation settings and extracts 256-pixel patches at 40×. To run one sample directly:
 
 ```bash
 envs/trident/.venv/bin/python tools/prepare_hest_patch_coordinates.py \
   --hest-dir "$HEST_DIR" --sample-id TENX94 --gpu 0
 ```
 
-What `prepare_hest_patch_coordinates.py` does:
-- Segments tissue on `wsis/<ID>.tif` (saving intermediate segmentation artifacts under `<HEST_DIR>/trident_processed/`).
-- Extracts non-overlapping `256×256` tissue patch coordinates at `40×` (`--mag 40 --patch-size 256`).
-- Writes `coordinates/patches/<ID>_patches.h5` containing a finite `N×2` `/coords` dataset. Refuses to overwrite an existing coordinate file.
+This script segments the WSI and writes `coordinates/patches/<ID>_patches.h5` with an `N×2` `/coords` array.
 
-#### Step A3 (Optional): Read-only HEST contract inspection
+#### Step A3: Check prepared files
 
-You can validate all files and cell-ID alignment for a single sample before configuring an experiment:
+Check the generated files and cell-ID alignment:
 
 ```bash
 envs/image/.venv/bin/python tools/inspect_hest_input.py \
