@@ -1,48 +1,63 @@
 # CDGE Xenium to CellViT
 
-## Set up your HEST samples
+This pipeline starts with **HEST Xenium files already on your server**. It turns transcripts into cell-level counts, matches cells to nuclei in the H&E image, and prepares labeled patches for CellViT. It does not download HEST data.
 
-You need a Linux server, `uv`, Python 3.10 and 3.11, and your HEST files. The install script sets up the molecular, image, and CellViT environments. Install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) first if it is not on your server.
+## Set up the repository
+
+On the server, clone this repository or update an existing checkout. You need `uv`, Python 3.10 and 3.11, and the HEST files. The install script sets up the molecular, image, and CellViT environments; install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) first if needed.
 
 ```bash
 git clone https://github.com/Herocly/cdge-xenium-cellvit.git cdge-xenium-cellvit
 cd cdge-xenium-cellvit
 bash scripts/install.sh
 bash scripts/check_install.sh
-cp configs/integrated.example.yaml configs/my_experiment.yaml
 ```
 
-Open `configs/my_experiment.yaml`. Set `hest_dir` to your HEST folder. List every HEST sample you want to use under `samples`, with one YAML entry per sample. Fill in its real `organ`, `cohort`, and `split`.
+If you already cloned the repository, run `git pull` there instead of cloning again.
 
-- `organ` tells the molecular method which marker resources to use.
-- `cohort` is your name for the original data source. Samples from the same source stay together when you split Train and Validation.
-- `split` is `train` or `val`. Put each cohort entirely in one split. Use separate cohorts for Train and Validation.
+## Prepare one HEST sample
 
-## Prepare downloaded HEST Xenium files
+HEST keeps all samples in shared directories. Set the path to the folder that contains `transcripts/`, `xenium_seg/`, `wsis/`, and `metadata/`. For TENX94, check these four files first:
 
-Downloading a HEST sample gives you `st/`, `transcripts/`, `xenium_seg/`, `wsis/`, and `metadata/`. The `st/<ID>.h5ad` file contains spatial spots. It is **not** the cell-level `proc_adata/<ID>.h5ad` required by this pipeline. Do not link `proc_adata` to `st`. If you already made that link, remove the link itself before preparing the sample; keep the downloaded `st/` directory.
+```bash
+HEST_DIR=/mnt/workspace/users/emanuele.carelli/temp_data/hest_data_eval
+ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
+       "$HEST_DIR/xenium_seg/TENX94_xenium_nucleus_seg.parquet" \
+       "$HEST_DIR/wsis/TENX94.tif" \
+       "$HEST_DIR/metadata/TENX94.json"
+```
 
-For each sample, create the cell-level count input from HEST transcripts. This uses the teacher's cell/gene aggregation and the same minimum 10 genes per cell and 20 cells per gene filters. It checks cell IDs against the registered Xenium nuclei and refuses to replace an existing file. Run from the repository root, changing the HEST path and sample ID:
+`st/TENX94.h5ad` contains spatial spots. It is not the cell-level input for this pipeline. If `proc_adata` is a symlink to `st`, check it with `ls -ld "$HEST_DIR/proc_adata"` and `readlink "$HEST_DIR/proc_adata"`. Remove **only that symlink** with `unlink "$HEST_DIR/proc_adata"`; do not remove `st/` or any downloaded files. The preparation command refuses to replace an existing H5AD or symlink.
+
+### 1. Make the cell-level expression file
 
 ```bash
 envs/image/.venv/bin/python tools/prepare_hest_source.py \
-  --hest-dir /path/to/hest_data --sample-id TENX94
+  --hest-dir "$HEST_DIR" --sample-id TENX94
 ```
 
-This creates `/path/to/hest_data/proc_adata/TENX94.h5ad` with integer raw counts in `layers['counts']`. The molecular stage will perform its own label-free normalization and clustering. You need `transcripts/TENX94_transcripts.parquet` and `xenium_seg/TENX94_xenium_nucleus_seg.parquet`; `st/TENX94.h5ad` is not used by this command.
+This reads `transcripts/TENX94_transcripts.parquet`, counts transcripts by cell and gene, applies the teacher's minimum 10 genes per cell and 20 cells per gene filters, and checks the cell IDs against `xenium_seg/TENX94_xenium_nucleus_seg.parquet`. It writes `proc_adata/TENX94.h5ad` with integer raw counts in `layers["counts"]`. It does not use `st/TENX94.h5ad`; the molecular stage performs its own normalization and clustering.
 
-Patch coordinates are a separate preparation step. The teacher used TRIDENT's HEST tissue segmentation with 40× magnification and 256-pixel patches. Install [TRIDENT](https://github.com/mahmoodlab/TRIDENT) in a separate Python 3.10/3.11 environment, then run its Python with our one-sample wrapper:
+### 2. Make the H&E patch coordinates
+
+The teacher used [TRIDENT](https://github.com/mahmoodlab/TRIDENT) with HEST tissue segmentation, 40× magnification, and 256-pixel patches. TRIDENT is a separate installation; run this command with the Python environment where it is installed:
 
 ```bash
 /path/to/trident/python tools/prepare_hest_patch_coordinates.py \
-  --hest-dir /path/to/hest_data --sample-id TENX94 --gpu 0
+  --hest-dir "$HEST_DIR" --sample-id TENX94 --gpu 0
 ```
 
-This creates `coordinates/patches/TENX94_patches.h5`. It requires `wsis/TENX94.tif` and a GPU for the HEST tissue model. The downloaded HEST `patches/TENX94.h5` holds spot image patches; linking it into `coordinates/patches/` does not perform this step. Both preparation commands operate on one sample and refuse to replace an existing output. After they finish, run `preflight` below.
+This reads `wsis/TENX94.tif` and writes `coordinates/patches/TENX94_patches.h5` containing `/coords`. It needs a GPU and refuses to replace an existing coordinate file. HEST's `patches/TENX94.h5` holds spot image patches; linking that file into `coordinates/patches/` does not generate the coordinates used here.
 
-## Make labels and image patches
+### 3. Configure and check the sample
 
-Run these commands with the same YAML file:
+```bash
+cp configs/integrated.example.yaml configs/my_experiment.yaml
+```
+
+Set `hest_dir` in the YAML to the same absolute path as `HEST_DIR`. For a first test, keep **only TENX94** in `samples` and set its `organ: Breast`, a source `cohort`, and `split: train`. A single-sample preflight warns that Train and Validation are not yet both present; it still checks the sample. List other samples only after preparing their files. The example paths are relative to the YAML file; absolute paths also work.
+
+Run these commands from the repository root with the same YAML:
 
 ```bash
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage preflight
@@ -51,28 +66,9 @@ envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yam
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage check
 ```
 
-1. `preflight` checks the HEST files, cell IDs, image coordinates, and environment. Read any items under `problems` before starting the long run.
-2. `molecular` selects starting cells, calculates CNV, and expands cell labels over several rounds. This can take hours. If it stops, run the same command again to resume from the saved stages.
-3. `convert` matches the cell labels to nuclei in the H&E image. It saves a PNG image and an NPY label file for each patch.
-4. `check` reads those files back and checks the images, nuclei, classes, and matching results.
+Run `molecular` only after `preflight` reports no `problems`. `molecular` creates cell labels, `convert` makes image/label patches, and `check` verifies them. Results and logs go under `<output_root>/<experiment_id>-<run ID>/`. If a long molecular run stops, repeat the same command to resume saved stages.
 
-Results go under `<output_root>/<experiment_id>-<run ID>/`. Look for `molecular/<sample_id>/labels.csv`, the PNG/NPY files under `patches/`, and the check report at `audits/patch_compatibility.json`.
-
-The run folder also keeps your config and logs. Run the same command again with the same config and inputs to reuse finished work. Changing the config or an input file creates a new run folder.
-
-## HEST files
-
-For each sample, the usual layout follows its sample ID. For example, `TENX142` uses:
-
-```text
-<hest_dir>/proc_adata/TENX142.h5ad
-<hest_dir>/xenium_seg/TENX142_xenium_nucleus_seg.parquet
-<hest_dir>/coordinates/patches/TENX142_patches.h5
-<hest_dir>/wsis/TENX142.tif
-<hest_dir>/metadata/TENX142.json
-```
-
-The `.h5ad` has cell expression data. The Parquet file has nucleus shapes and cell IDs. The H5 file has patch positions. The TIFF is the registered H&E image. The JSON has sample information.
+The expected input files for each sample are `proc_adata/<ID>.h5ad`, `xenium_seg/<ID>_xenium_nucleus_seg.parquet`, `coordinates/patches/<ID>_patches.h5`, `wsis/<ID>.tif`, and `metadata/<ID>.json`. For nonstandard locations, set `nucleus_segmentation`, `patch_coordinates`, `wsi`, or `metadata` in that sample's YAML. You may also supply a prepared `input_adata`, existing `labels_csv`, or completed `teacher_labeled_h5ad` instead of generating molecular labels.
 
 ## Train and test CellViT
 
