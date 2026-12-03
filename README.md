@@ -77,29 +77,11 @@ ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
 
 ### Phase A: Offline HEST Raw-Data Preparation
 
-For several TENX samples, use the **same YAML** as the integrated pipeline. Copy `configs/integrated.example.yaml`, set `hest_dir`, list the sample IDs under `samples`, and set `trident_python` to the Python interpreter of an installed TRIDENT environment if coordinates need to be generated. Then run one command:
-
-For example, the YAML can list multiple slides (the split shown here is only for preparing files; set the study split before training):
-
-```yaml
-hest_dir: /mnt/workspace/users/emanuele.carelli/temp_data/hest_data_eval
-trident_python: /path/to/trident/environment/bin/python
-samples:
-  - sample_id: TENX94
-    organ: Breast
-    cohort: breast_predesigned
-    split: train
-  - sample_id: TENX95
-    organ: Breast
-    cohort: breast_predesigned
-    split: train
-```
+Use Ema's existing experiment YAML for every stage. It already lists the samples and HEST root. If a sample is missing patch coordinates, the only additional setting needed for preparation is `trident_python`, pointing to the Python environment where TRIDENT is installed. Set `CONFIG` to the path of that existing YAML, then run:
 
 ```bash
-cp configs/integrated.example.yaml configs/my_experiment.yaml
-# Edit hest_dir, trident_python, and samples in configs/my_experiment.yaml.
-envs/cellvit/.venv/bin/python run_pipeline.py \
-  --config configs/my_experiment.yaml --stage prepare
+CONFIG=/path/to/your/existing-experiment.yaml
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage prepare
 ```
 
 `prepare` handles the samples sequentially in YAML order. It creates `proc_adata/<ID>.h5ad` and `coordinates/patches/<ID>_patches.h5` for each sample, checks existing outputs before reusing them, continues to the next sample after a failure, and exits nonzero if any sample has a problem. It never removes symlinks; Ema must check and remove any incorrect links himself. The individual commands below remain available for one-sample work.
@@ -147,19 +129,17 @@ envs/image/.venv/bin/python tools/inspect_hest_input.py \
 
 ---
 
-### Phase B: Configure and Run Integrated Preprocessing
+### Phase B: Run the Integrated Pipeline
 
-Use the same configuration from `--stage prepare`. Update `cellvit` settings when you are ready for training. Paths in YAML are resolved relative to the YAML file itself unless absolute. Do not copy the example over your edited YAML again.
-
-For an initial single-sample check, keep only `TENX94` in `samples` with `organ: Breast`, a `cohort` ID, and `split: train` (a single-sample `preflight` will emit a warning that both `train` and `val` cohorts are not yet present, while still validating the sample). For a batch, keep all prepared samples in this list.
+Keep using the same `CONFIG` file from preparation. Set `CONFIG` again if you open a new shell. Run `preflight` only after `prepare` reports no problems for the samples in that file.
 
 Run the preprocessing stages sequentially from the repository root:
 
 ```bash
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage preflight
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage molecular
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage convert
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage check
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage preflight
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage molecular
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage convert
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage check
 ```
 
 What each preprocessing stage does:
@@ -202,9 +182,9 @@ All outputs are isolated under `<output_root>/<experiment_id>-<config-and-input-
 Once both `train` and `val` samples have completed `convert` and `check`, assemble the dataset, run a 1-step smoke test, and launch training:
 
 ```bash
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage assemble
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage smoke
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage train
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage assemble
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage smoke
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage train
 ```
 
 - `assemble`: Builds `cellvit_dataset/fold0` (train) and `cellvit_dataset/fold1` (val).
@@ -214,7 +194,7 @@ envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yam
 For evaluation, set `cellvit.external_test_dataset` in your YAML to a prepared PanNuke-format test set and run:
 
 ```bash
-envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage evaluate
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage evaluate
 ```
 
 `evaluate` reports four-class conditional classification F1 at the reference nucleus positions supplied by the test set (skipping PanNuke `Dead` nuclei and reporting how many were skipped). Once `train`, `val`, and `external_test_dataset` are configured, `--stage all` runs all stages end-to-end.
