@@ -1,63 +1,136 @@
 # CDGE Xenium to CellViT
 
-This pipeline starts with **HEST Xenium files already on your server**. It turns transcripts into cell-level counts, matches cells to nuclei in the H&E image, and prepares labeled patches for CellViT. It does not download HEST data.
+This repository integrates **HEST Xenium spatial transcriptomics**, **cell-level molecular labeling**, and **CellViT-256** training/evaluation. It starts from HEST Xenium files already on your server, converts raw transcripts and WSI tissue into registered cell-level inputs and labeled H&E patches, and trains CellViT with an `Unknown`-aware loss adapter. It does not download HEST data or pretrained weights.
 
-## Set up the repository
+---
 
-On the server, clone this repository or update an existing checkout. You need `uv`, Python 3.10 and 3.11, and the HEST files. The install script sets up the molecular, image, and CellViT environments; install [`uv`](https://docs.astral.sh/uv/getting-started/installation/) first if needed.
+## 1. Set up the repository
+
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/), Python 3.10 and 3.11, and local HEST files. The install script creates four isolated virtual environments (`envs/analysis`, `envs/cnv`, `envs/image`, and `envs/cellvit`).
 
 ```bash
 git clone https://github.com/Herocly/cdge-xenium-cellvit.git cdge-xenium-cellvit
 cd cdge-xenium-cellvit
+
+# Set CDGE_TORCH_INDEX_URL if your server requires a specific CUDA wheel index
+# e.g. export CDGE_TORCH_INDEX_URL=https://download.pytorch.org/whl/cu118
 bash scripts/install.sh
 bash scripts/check_install.sh
 ```
 
-If you already cloned the repository, run `git pull` there instead of cloning again.
+If you already cloned the repository, run `git pull` instead of cloning again.
 
-## Prepare one HEST sample
+---
 
-HEST keeps all samples in shared directories. Set the path to the folder that contains `transcripts/`, `xenium_seg/`, `wsis/`, and `metadata/`. For TENX94, check these four files first:
+## 2. Preprocessing Overview
+
+Preprocessing is split into two phases:
+
+1. **Offline HEST Raw-Data Preparation (one-time per sample):** Converts raw HEST transcripts into filtered cell-level count matrices (`proc_adata/<ID>.h5ad`) and extracts tissue patch coordinates from the H&E WSI (`coordinates/patches/<ID>_patches.h5`).
+2. **Integrated Pipeline Preprocessing (`preflight` → `molecular` → `convert` → `check` → `assemble`):** Builds label-free spatial AnnData, runs molecular cell-type labeling, rasterizes HEST nucleus polygons into 256×256 CellViT PNG/NPY patches, audits every pair, and assembles cohort-separated `fold0` (train) / `fold1` (val) datasets.
+
+```
+Raw HEST files
+  ├── transcripts/<ID>_transcripts.parquet ──┐
+  ├── xenium_seg/<ID>_xenium_nucleus_seg.parquet ──┼─► [prepare_hest_source.py] ──► proc_adata/<ID>.h5ad
+  └── wsis/<ID>.tif ───────────────────────────────┴─► [prepare_hest_patch_coordinates.py (TRIDENT)] ──► coordinates/patches/<ID>_patches.h5
+
+Integrated Pipeline (run_pipeline.py)
+  proc_adata/<ID>.h5ad + xenium_seg + wsis
+    └─► [molecular] prepare_hest_cell_input.py ──► hest_label_free_input.h5ad (centroids in µm, raw counts)
+                    └─► run.py (latest) ──► export_molecular_labels.py ──► labels.csv
+  labels.csv + xenium_seg + coordinates + wsis + metadata
+    └─► [convert]   csv_to_cellvit_patches.py ──► images/*.png + labels/*.npy + types.csv + cell_count.csv
+    └─► [check]     audit.py ──► audits/patch_compatibility.json
+    └─► [assemble]  stages.py ──► cellvit_dataset/{fold0, fold1, dataset_config.yaml, weight_config.yaml}
+```
+
+### Expected HEST Directory Layout
+
+Set `HEST_DIR` to the shared HEST root containing these directories:
+
+```text
+<HEST_DIR>/
+  transcripts/<ID>_transcripts.parquet         # Raw transcript table (cell_id, feature_name)
+  xenium_seg/<ID>_xenium_nucleus_seg.parquet   # Nucleus polygons indexed by Xenium cell_id (WSI pixels)
+  wsis/<ID>.tif                                # Registered H&E WSI with valid MPP metadata
+  metadata/<ID>.json                           # Sample metadata containing "tissue" or "organ"
+  proc_adata/<ID>.h5ad                         # Generated in Step 2.1 (per-cell raw counts)
+  coordinates/patches/<ID>_patches.h5          # Generated in Step 2.2 (/coords Nx2 array)
+```
+
+Verify the four raw input files for a sample (e.g., `TENX94`) before starting:
 
 ```bash
-HEST_DIR=/mnt/workspace/users/emanuele.carelli/temp_data/hest_data_eval
+HEST_DIR=/path/to/hest_data
 ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
        "$HEST_DIR/xenium_seg/TENX94_xenium_nucleus_seg.parquet" \
        "$HEST_DIR/wsis/TENX94.tif" \
        "$HEST_DIR/metadata/TENX94.json"
 ```
 
-`st/TENX94.h5ad` contains spatial spots. It is not the cell-level input for this pipeline. If `proc_adata` is a symlink to `st`, check it with `ls -ld "$HEST_DIR/proc_adata"` and `readlink "$HEST_DIR/proc_adata"`. Remove **only that symlink** with `unlink "$HEST_DIR/proc_adata"`; do not remove `st/` or any downloaded files. The preparation command refuses to replace an existing H5AD or symlink.
+> **Important pitfalls to avoid:**
+> - **`st/<ID>.h5ad` is NOT cell-level input:** HEST's `st/` directory holds spatial spots. If `proc_adata` is a symlink to `st` (check with `ls -ld "$HEST_DIR/proc_adata"` and `readlink "$HEST_DIR/proc_adata"`), remove **only the symlink** via `unlink "$HEST_DIR/proc_adata"`—never delete `st/`.
+> - **`patches/<ID>.h5` is NOT patch coordinates:** HEST's `patches/` holds spot image crops. Linking it into `coordinates/patches/` will not produce the `/coords` array expected by this pipeline.
 
-### 1. Make the cell-level expression file
+---
+
+### Phase A: Offline HEST Raw-Data Preparation
+
+#### Step A1: Build the cell-level expression file (`proc_adata/<ID>.h5ad`)
 
 ```bash
 envs/image/.venv/bin/python tools/prepare_hest_source.py \
   --hest-dir "$HEST_DIR" --sample-id TENX94
 ```
 
-This reads `transcripts/TENX94_transcripts.parquet`, counts transcripts by cell and gene, applies the teacher's minimum 10 genes per cell and 20 cells per gene filters, and checks the cell IDs against `xenium_seg/TENX94_xenium_nucleus_seg.parquet`. It writes `proc_adata/TENX94.h5ad` with integer raw counts in `layers["counts"]`. It does not use `st/TENX94.h5ad`; the molecular stage performs its own normalization and clustering.
+What `prepare_hest_source.py` does:
+- Reads only `cell_id` and `feature_name` from `transcripts/<ID>_transcripts.parquet` to keep memory usage low.
+- Drops unassigned transcripts (`cell_id` equal to `-1`, `"-1"`, or empty) and aggregates counts into a sparse `(cells × genes)` matrix.
+- Applies the teacher's quality filters: **`min_genes >= 10` per cell**, then **`min_cells >= 20` per gene**.
+- Checks that at least `90%` (`--minimum-match 0.9`) of remaining `cell_id`s exist in `xenium_seg/<ID>_xenium_nucleus_seg.parquet`.
+- Writes `proc_adata/<ID>.h5ad` with integer raw counts in both `X` and `layers["counts"]` (normalization and clustering are deferred to the `molecular` stage). Refuses to overwrite an existing file or symlink.
 
-### 2. Make the H&E patch coordinates
+#### Step A2: Extract H&E patch coordinates (`coordinates/patches/<ID>_patches.h5`)
 
-The teacher used [TRIDENT](https://github.com/mahmoodlab/TRIDENT) with HEST tissue segmentation, 40× magnification, and 256-pixel patches. TRIDENT is a separate installation; run this command with the Python environment where it is installed:
+The pipeline uses [TRIDENT](https://github.com/mahmoodlab/TRIDENT) with HEST tissue segmentation (`model_name="hest"`, `confidence_thresh=0.5`, `holes_are_tissue=True`), `40×` magnification, and `256`-pixel patches. TRIDENT must be installed in a separate GPU-enabled Python environment:
 
 ```bash
 /path/to/trident/python tools/prepare_hest_patch_coordinates.py \
   --hest-dir "$HEST_DIR" --sample-id TENX94 --gpu 0
 ```
 
-This reads `wsis/TENX94.tif` and writes `coordinates/patches/TENX94_patches.h5` containing `/coords`. It needs a GPU and refuses to replace an existing coordinate file. HEST's `patches/TENX94.h5` holds spot image patches; linking that file into `coordinates/patches/` does not generate the coordinates used here.
+What `prepare_hest_patch_coordinates.py` does:
+- Segments tissue on `wsis/<ID>.tif` (saving intermediate segmentation artifacts under `<HEST_DIR>/trident_processed/`).
+- Extracts non-overlapping `256×256` tissue patch coordinates at `40×` (`--mag 40 --patch-size 256`).
+- Writes `coordinates/patches/<ID>_patches.h5` containing a finite `N×2` `/coords` dataset. Refuses to overwrite an existing coordinate file.
 
-### 3. Configure and check the sample
+#### Step A3 (Optional): Read-only HEST contract inspection
+
+You can validate all files and cell-ID alignment for a single sample before configuring an experiment:
+
+```bash
+envs/image/.venv/bin/python tools/inspect_hest_input.py \
+  --source "$HEST_DIR/proc_adata/TENX94.h5ad" \
+  --segmentation "$HEST_DIR/xenium_seg/TENX94_xenium_nucleus_seg.parquet" \
+  --coordinates "$HEST_DIR/coordinates/patches/TENX94_patches.h5" \
+  --wsi "$HEST_DIR/wsis/TENX94.tif" \
+  --metadata "$HEST_DIR/metadata/TENX94.json"
+```
+
+---
+
+### Phase B: Configure and Run Integrated Preprocessing
+
+Copy the example configuration and update `hest_dir`, `samples`, and `cellvit` settings (paths in YAML are resolved relative to the YAML file itself unless absolute):
 
 ```bash
 cp configs/integrated.example.yaml configs/my_experiment.yaml
 ```
 
-Set `hest_dir` in the YAML to the same absolute path as `HEST_DIR`. For a first test, keep **only TENX94** in `samples` and set its `organ: Breast`, a source `cohort`, and `split: train`. A single-sample preflight warns that Train and Validation are not yet both present; it still checks the sample. List other samples only after preparing their files. The example paths are relative to the YAML file; absolute paths also work.
+For an initial single-sample check, keep only `TENX94` in `samples` with `organ: Breast`, a `cohort` ID, and `split: train` (a single-sample `preflight` will emit a warning that both `train` and `val` cohorts are not yet present, while still validating the sample).
 
-Run these commands from the repository root with the same YAML:
+Run the preprocessing stages sequentially from the repository root:
 
 ```bash
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage preflight
@@ -66,13 +139,44 @@ envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yam
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage check
 ```
 
-Run `molecular` only after `preflight` reports no `problems`. `molecular` creates cell labels, `convert` makes image/label patches, and `check` verifies them. Results and logs go under `<output_root>/<experiment_id>-<run ID>/`. If a long molecular run stops, repeat the same command to resume saved stages.
+What each preprocessing stage does:
 
-The expected input files for each sample are `proc_adata/<ID>.h5ad`, `xenium_seg/<ID>_xenium_nucleus_seg.parquet`, `coordinates/patches/<ID>_patches.h5`, `wsis/<ID>.tif`, and `metadata/<ID>.json`. For nonstandard locations, set `nucleus_segmentation`, `patch_coordinates`, `wsi`, or `metadata` in that sample's YAML. You may also supply a prepared `input_adata`, existing `labels_csv`, or completed `teacher_labeled_h5ad` instead of generating molecular labels.
+1. **`preflight`** (`integrated_pipeline/check_environment.py`):
+   - Probes all four Python environments (`analysis_python`, `cnv_python`, `image_python`, `cellvit_python`), CUDA availability, and `vendor/CDGE` source files.
+   - Runs `tools/inspect_hest_input.py` on every sample to verify WSI MPP (`0 < mpp < 10`), polygon validity (`<= 1%` invalid), coordinate bounds, and `>= 90%` cell-ID overlap. Run `molecular` only after `preflight` reports no `problems`.
 
-## Train and test CellViT
+2. **`molecular`** (`integrated_pipeline/stages.py`):
+   - **Build label-free spatial AnnData** (`tools/prepare_hest_cell_input.py`): Reads `proc_adata/<ID>.h5ad` (`layers["counts"]`), drops `UNASSIGNED` or unmatched cells, computes centroids from `xenium_seg` polygons, converts WSI pixel centroids to **microns** using `mpp_x`/`mpp_y` into `obsm["spatial"]`, and writes `hest_label_free_input.h5ad` (with `int32` raw counts and zero precomputed clusters/labels).
+   - **Identity preflight** (`tools/check_hest_identity.py`): Rejects spot-level `h5ad` inputs whose cell IDs fail `--min-overlap` (default `0.9`) against `xenium_seg`.
+   - **Molecular cell-type labeling** (`run.py run --variant latest`): Runs the clustering + epithelial cell-marker gate pipeline (`experimental_cell_gate/run_all_binary_spa.py`). If interrupted, re-running `--stage molecular` automatically resumes from `status.json`.
+   - **Export CSV** (`tools/export_molecular_labels.py`): Joins predictions with `obsm["spatial"]` (`x_source`, `y_source`) to produce `molecular/<ID>/labels.csv` with columns `sample_id,cell_id,x_source,y_source,predicted_class,is_unknown`.
+   - *Alternative molecular inputs:* Per sample in YAML, you can bypass parts of this stage by providing `input_adata` (skips `prepare_hest_cell_input.py`), `teacher_labeled_h5ad` (exports teacher Bottom-up labels via `tools/export_teacher_bottomup_labels.py`), or `labels_csv` (skips `molecular` entirely).
 
-After the Train and Validation samples have labels and patches, run:
+3. **`convert`** (`tools/csv_to_cellvit_patches.py`):
+   - Joins `labels.csv` to `xenium_seg` polygons by `cell_id` (any segmentation nucleus without a CSV label defaults to `Unknown`).
+   - Maps classes to CDGE type IDs: `Neoplastic=1`, `Inflammatory=2`, `Connective_tissue=3`, `Epithelial=5`, `Unknown=11` (and `Background=0`, `Dead=4` in PanNuke evaluation).
+   - Wraps `vendor/CDGE/preprocessing_hest/preproce_utils/common.py` with a compatibility fix: **instance IDs are shifted by `+1`** so valid nuclei start at `1` and `0` is strictly reserved for background.
+   - Crops `256×256` H&E PNGs and generates `.npy` masks (`inst_map`, `type_map`), `types.csv`, and `cell_count.csv`.
+   - Moves any empty/no-nucleus crops into `unlabeled_images/` (verified against `unlabeled_patches.csv`) so `images/` and `labels/` remain strictly 1-to-1 paired.
+   - Records SHA-256 hashes and match statistics in `csv_to_cellvit_audit.json`.
+
+4. **`check`** (`integrated_pipeline/audit.py`):
+   - Audits every PNG/NPY pair: verifies `256×256` uint8 RGB/opaque-RGBA images, integer mask dtypes, strict `inst_map == 0 <-> type_map == 0` alignment, valid type IDs `{0, 1, 2, 3, 5, 11}`, uniform `type_map` per instance, and exact file coverage in `types.csv` and `cell_count.csv`. Writes `audits/patch_compatibility.json`.
+
+5. **`assemble`** (`integrated_pipeline/stages.py`):
+   - Enforces non-empty, **disjoint `cohort` identifiers** between `train` (`fold0`) and `val` (`fold1`) samples.
+   - Hardlinks/copies paired PNGs and NPYs with `<sample_id>_` filename prefixes, copies `dataset_config.yaml` from `vendor/CDGE/CellViT/configs/datasets/PanNuke/`, computes `weight_config.yaml` (training class/tissue counts), writes `split_manifest.json`, and atomically publishes `cellvit_dataset/` after full validation.
+
+> **Note on nonstandard layouts & organ names:**
+> If your files do not follow the standard `<HEST_DIR>` directory structure, set `nucleus_segmentation`, `patch_coordinates`, `wsi`, or `metadata` directly on each sample in YAML. Also note that `Ovary` is used as the molecular `organ` name, while `Ovarian` is used for CellViT tissue naming.
+
+All outputs are isolated under `<output_root>/<experiment_id>-<config-and-input-fingerprint>/`. Changing the YAML or any input CSV automatically creates a new fingerprinted run directory.
+
+---
+
+## 3. Train and test CellViT
+
+Once both `train` and `val` samples have completed `convert` and `check`, assemble the dataset, run a 1-step smoke test, and launch training:
 
 ```bash
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage assemble
@@ -80,32 +184,37 @@ envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yam
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage train
 ```
 
-`assemble` puts Train patches in `fold0` and Validation patches in `fold1`. `smoke` runs one training step, saves a model, and loads it again. `train` runs the full training and saves checkpoints.
+- `assemble`: Builds `cellvit_dataset/fold0` (train) and `cellvit_dataset/fold1` (val).
+- `smoke`: Runs one training step, saves a checkpoint, and verifies reloading.
+- `train`: Trains CellViT-256 using an `Unknown`-aware type-loss adapter (excluding class ID `11` from the 6-class type loss while keeping all nuclei in binary/HV segmentation losses) and saves `model_best.pth` / `model_last.pth`.
 
-For the final test, set `cellvit.external_test_dataset` in the YAML to a prepared PanNuke-format test set. Then run:
+For evaluation, set `cellvit.external_test_dataset` in your YAML to a prepared PanNuke-format test set and run:
 
 ```bash
 envs/cellvit/.venv/bin/python run_pipeline.py --config configs/my_experiment.yaml --stage evaluate
 ```
 
-`evaluate` reports four-class F1 at the nucleus positions supplied by the test set. It skips PanNuke Dead nuclei and reports how many were skipped. Detection and segmentation have their own evaluations. After the split and test set are set up, `--stage all` runs the stages in order.
+`evaluate` reports four-class conditional classification F1 at the reference nucleus positions supplied by the test set (skipping PanNuke `Dead` nuclei and reporting how many were skipped). Once `train`, `val`, and `external_test_dataset` are configured, `--stage all` runs all stages end-to-end.
 
-## Compare Bottom-up and our method
+---
 
-Use [the main example](configs/integrated.example.yaml) for our labels and [the Bottom-up example](configs/integrated.bottomup.example.yaml) for the teacher's labels. Use the same HEST samples, H&E images, nucleus shapes, Train/Validation split, CellViT checkpoint, and training settings in both runs. Give each run its own `experiment_id`.
+## 4. Compare Bottom-up and our method
 
-Record the C/I/E/N and Unknown counts and how many nuclei enter training. Then test both models on the same dataset. The training loop in this repository is simpler than the teacher's original loop, so use this loop for both runs.
+Use [configs/integrated.example.yaml](configs/integrated.example.yaml) for our molecular labels and [configs/integrated.bottomup.example.yaml](configs/integrated.bottomup.example.yaml) for the teacher's Bottom-up labels (`teacher_labeled_h5ad`). Keep the same HEST samples, H&E images, nucleus polygons, Train/Validation cohort split, CellViT checkpoint, and training hyperparameters across both runs, giving each its own `experiment_id`.
 
-## Where to look
+Record the `Neoplastic` / `Inflammatory` / `Connective_tissue` / `Epithelial` / `Unknown` counts and how many nuclei enter training, then evaluate both models on the same external test dataset.
+
+---
+
+## 5. Repository Structure
 
 | Path | What is there |
 | --- | --- |
-| `run_pipeline.py`, `integrated_pipeline/` | The pipeline commands and CellViT training code |
-| `base/methods/current/`, `experimental_cell_gate/`, `run.py` | Our molecular labeling method |
-| `tools/` | HEST checks, label export, and patch conversion |
-| `configs/` | YAML examples |
-| `envs/`, `scripts/` | Installation and environment checks |
-| `tests/` | Small code checks |
-| `vendor/CDGE/` | The teacher's CellViT and HEST processing code |
-
-For file formats and more detail on each stage, see [the pipeline guide](docs/INTEGRATED_CELLVIT_PIPELINE.md).
+| `run_pipeline.py`, `integrated_pipeline/` | Integrated pipeline CLI, config/hashing, stage orchestration, audits, and CellViT training |
+| `base/methods/current/`, `experimental_cell_gate/`, `run.py` | Molecular cell-type labeling method and CLI |
+| `tools/` | Offline HEST preparation (`prepare_hest_source.py`, `prepare_hest_patch_coordinates.py`), input inspection, label export, and CellViT patch conversion |
+| `configs/` | YAML and JSON configuration examples |
+| `envs/`, `scripts/` | Locked `uv` environments, installation, and verification scripts |
+| `tests/` | Unit tests and real-data smoke checks |
+| `vendor/CDGE/` | Teacher's CellViT model, PanNuke loader, and HEST patch writer |
+| `docs/` | Detailed architecture, method, and verification notes (see [docs/INTEGRATED_CELLVIT_PIPELINE.md](docs/INTEGRATED_CELLVIT_PIPELINE.md)) |
