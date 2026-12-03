@@ -6,7 +6,7 @@ This repository integrates **HEST Xenium spatial transcriptomics**, **cell-level
 
 ## 1. Set up the repository
 
-You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/), Python 3.10 and 3.11, and local HEST files. The install script creates four isolated virtual environments (`envs/analysis`, `envs/cnv`, `envs/image`, and `envs/cellvit`).
+You need [`uv`](https://docs.astral.sh/uv/getting-started/installation/), Python 3.10 and 3.11, and local HEST files. The install script creates four isolated virtual environments (`envs/analysis`, `envs/cnv`, `envs/image`, and `envs/cellvit`). It does not install TRIDENT; see Step A2 below if a sample has no usable patch-coordinate file.
 
 ```bash
 git clone https://github.com/Herocly/cdge-xenium-cellvit.git cdge-xenium-cellvit
@@ -102,10 +102,19 @@ What `prepare_hest_source.py` does:
 
 #### Step A2: Extract H&E patch coordinates (`coordinates/patches/<ID>_patches.h5`)
 
-The pipeline uses [TRIDENT](https://github.com/mahmoodlab/TRIDENT) with HEST tissue segmentation (`model_name="hest"`, `confidence_thresh=0.5`, `holes_are_tissue=True`), `40×` magnification, and `256`-pixel patches. TRIDENT must be installed in a separate GPU-enabled Python environment:
+If `coordinates/patches/<ID>_patches.h5` already exists with a nonempty `N×2` `/coords` array, `prepare` reuses it and does not need TRIDENT. An existing invalid file is reported as an error, not overwritten. If the file is missing, install [Mahmood Lab TRIDENT](https://github.com/mahmoodlab/TRIDENT) in a Python environment with a working GPU. From this repository's root, one way to follow its source-install instructions using the already required `uv` is:
 
 ```bash
-/path/to/trident/python tools/prepare_hest_patch_coordinates.py \
+git clone https://github.com/mahmoodlab/TRIDENT.git ../TRIDENT
+uv venv envs/trident/.venv --python 3.10
+uv pip install --python envs/trident/.venv/bin/python -e ../TRIDENT
+envs/trident/.venv/bin/python -c "import torch; from trident import load_wsi; from trident.segmentation_models import segmentation_model_factory; assert torch.cuda.is_available(), 'TRIDENT GPU unavailable'"
+```
+
+If TRIDENT is already installed elsewhere, use that environment instead. In the existing experiment YAML, set `trident_python` to the **absolute path** of its `bin/python` (for the commands above, `<repository-absolute-path>/envs/trident/.venv/bin/python`). The repository's `install.sh` and `check_install.sh` do not install or check this optional environment. An import and GPU check does not prove that tissue segmentation succeeds on a particular WSI; confirm the generated coordinates with Step A3. The preparation script uses the teacher's settings: HEST tissue segmentation (`model_name="hest"`, `confidence_thresh=0.5`, `holes_are_tissue=True`), `40×` magnification, and `256`-pixel patches. To run it for one sample directly:
+
+```bash
+envs/trident/.venv/bin/python tools/prepare_hest_patch_coordinates.py \
   --hest-dir "$HEST_DIR" --sample-id TENX94 --gpu 0
 ```
 

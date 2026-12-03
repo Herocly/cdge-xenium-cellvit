@@ -22,6 +22,12 @@ CSV-to-patch adapter. It was locked and tested on the new server with Python
 historical environment. The test generated one real HEST H&E/label pair;
 it did not train CellViT.
 
+`scripts/install.sh` does not install TRIDENT. It is needed only when a HEST
+sample lacks valid `coordinates/patches/<ID>_patches.h5` and the `prepare`
+stage must generate patch coordinates from its WSI. See Step A2 in the main
+README for a separate installation and a basic import/GPU check. That step has
+not been verified end to end on a newly downloaded TENX slide.
+
 Recommended next steps on the Linux server:
 
 1. Run `uv sync --project envs/analysis --locked --python 3.10`.
