@@ -66,16 +66,21 @@ def prepare(transcripts: Path, segmentation: Path, output: Path, minimum_match: 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--hest-dir", type=Path, required=True)
-    parser.add_argument("--sample-id", required=True)
+    parser.add_argument("--sample-id", nargs="+", required=True,
+                        help="One or more HEST sample IDs")
     parser.add_argument("--minimum-match", type=float, default=0.9)
     args = parser.parse_args()
-    if not args.sample_id.replace("_", "").replace("-", "").isalnum():
-        raise ValueError("Unsafe sample ID")
-    root, sid = args.hest_dir, args.sample_id
-    result = prepare(root / "transcripts" / f"{sid}_transcripts.parquet",
-                     root / "xenium_seg" / f"{sid}_xenium_nucleus_seg.parquet",
-                     root / "proc_adata" / f"{sid}.h5ad", args.minimum_match)
-    print(json.dumps(result, indent=2))
+    for sid in args.sample_id:
+        if not sid.replace("_", "").replace("-", "").isalnum():
+            raise ValueError(f"Unsafe sample ID: {sid}")
+    if len(set(args.sample_id)) != len(args.sample_id):
+        raise ValueError("Duplicate sample IDs")
+    root = args.hest_dir
+    for sid in args.sample_id:
+        result = prepare(root / "transcripts" / f"{sid}_transcripts.parquet",
+                         root / "xenium_seg" / f"{sid}_xenium_nucleus_seg.parquet",
+                         root / "proc_adata" / f"{sid}.h5ad", args.minimum_match)
+        print(json.dumps(result, indent=2), flush=True)
 
 
 if __name__ == "__main__":

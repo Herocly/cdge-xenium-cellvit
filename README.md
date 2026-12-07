@@ -57,7 +57,7 @@ Use this HEST directory layout:
 Check the downloaded files, for example TENX94:
 
 ```bash
-HEST_DIR=/path/to/hest_data
+export HEST_DIR=/mnt/workspace/users/emanuele.carelli/temp_data/hest_data_eval
 ls -lh "$HEST_DIR/transcripts/TENX94_transcripts.parquet" \
        "$HEST_DIR/xenium_seg/TENX94_xenium_nucleus_seg.parquet" \
        "$HEST_DIR/wsis/TENX94.tif" \
@@ -73,17 +73,17 @@ HEST's `st/<ID>.h5ad` and `patches/<ID>.h5` contain spot-level data. The pipelin
 Use the existing experiment YAML for all stages. Set `trident_python` there if patch coordinates are missing.
 
 ```bash
-CONFIG=/path/to/your/existing-experiment.yaml
+CONFIG=configs/my_experiment.yaml
 envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage prepare
 ```
 
-`prepare` processes the samples in YAML order, reuses valid outputs, and reports failures by sample. The commands below run preparation for one sample.
+`CONFIG` is the path to your existing experiment YAML. `prepare` processes its samples in YAML order, reuses valid outputs, and reports failures by sample. The commands below also accept multiple sample IDs and process them in the order given.
 
 #### Step A1: Build the cell-level expression file (`proc_adata/<ID>.h5ad`)
 
 ```bash
 envs/image/.venv/bin/python tools/prepare_hest_source.py \
-  --hest-dir "$HEST_DIR" --sample-id TENX94
+  --hest-dir "$HEST_DIR" --sample-id TENX94 TENX95 TENX96
 ```
 
 This script counts transcripts per cell and gene, removes unassigned transcripts, applies the teacher's filters (`min_genes >= 10`, then `min_cells >= 20`), and checks at least 90% of cell IDs against `xenium_seg`. It writes raw counts to `proc_adata/<ID>.h5ad` in `X` and `layers["counts"]`.
@@ -99,14 +99,14 @@ uv pip install --python envs/trident/.venv/bin/python -e ../TRIDENT
 envs/trident/.venv/bin/python -c "import torch; from trident import load_wsi; from trident.segmentation_models import segmentation_model_factory; assert torch.cuda.is_available(), 'TRIDENT GPU unavailable'"
 ```
 
-Set `trident_python` in the existing YAML to the absolute path of `envs/trident/.venv/bin/python`, or to an existing TRIDENT environment. The script uses the teacher's HEST tissue segmentation settings and extracts 256-pixel patches at 40×. To run one sample directly:
+Set `trident_python` in the existing YAML to the absolute path of `envs/trident/.venv/bin/python`, or to an existing TRIDENT environment. The script uses the teacher's HEST tissue segmentation settings and extracts 256-pixel patches at 40×. To run multiple samples directly:
 
 ```bash
 envs/trident/.venv/bin/python tools/prepare_hest_patch_coordinates.py \
-  --hest-dir "$HEST_DIR" --sample-id TENX94 --gpu 0
+  --hest-dir "$HEST_DIR" --sample-id TENX94 TENX95 TENX96 --gpu 0
 ```
 
-This script segments the WSI and writes `coordinates/patches/<ID>_patches.h5` with an `N×2` `/coords` array.
+This script segments each WSI and writes `coordinates/patches/<ID>_patches.h5` with an `N×2` `/coords` array. The direct commands refuse to overwrite existing outputs; use the YAML `prepare` stage to reuse valid outputs.
 
 #### Step A3: Check prepared files
 
