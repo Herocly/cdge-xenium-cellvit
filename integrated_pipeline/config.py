@@ -109,8 +109,17 @@ def run_name(config_path: Path, raw: dict) -> str:
                 inputs.append({"sample_id": sample["sample_id"], "kind": key,
                                "path": str(source), "size": stat.st_size,
                                "mtime_ns": stat.st_mtime_ns})
-    fingerprint = hashlib.sha256(json.dumps({"config_sha256": digest(config_path),
-                                             "inputs": inputs}, sort_keys=True).encode()).hexdigest()
+    payload = {"config_sha256": digest(config_path), "inputs": inputs}
+    gpu_python = os.environ.get("CDGE_GPU_PYTHON")
+    if gpu_python:
+        gpu_python_path = Path(gpu_python).expanduser().absolute()
+        if not gpu_python_path.is_file():
+            raise FileNotFoundError(gpu_python_path)
+        payload["gpu_backend"] = {
+            "python": str(gpu_python_path),
+            "bundle_manifest_sha256": digest(Path(__file__).resolve().parents[1] / "base/BUNDLE_MANIFEST.json"),
+        }
+    fingerprint = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
     return f"{name}-{fingerprint[:12]}"
 
 

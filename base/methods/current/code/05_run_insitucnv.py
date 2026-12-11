@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import gc
 import json
+import os
 from pathlib import Path
 
 import anndata as ad
@@ -165,8 +166,14 @@ def prepare_cnv_input_memory_efficient(
 
     sc.pp.log1p(scratch)
     n_comps = max(2, min(neighbors_n_pcs, min(scratch.n_obs, scratch.n_vars) - 1))
-    sc.pp.pca(scratch, n_comps=n_comps)
-    sc.pp.neighbors(scratch, n_neighbors=neighbors_n_neighbors)
+    if os.environ.get("CDGE_GPU_PYTHON"):
+        if (n_comps, neighbors_n_neighbors) != (50, 15):
+            raise ValueError("Isolated GPU worker requires 50 PCs and 15 neighbors")
+        from gpu_bridge import run_gpu
+        run_gpu(scratch, "pre_cnv")
+    else:
+        sc.pp.pca(scratch, n_comps=n_comps)
+        sc.pp.neighbors(scratch, n_neighbors=neighbors_n_neighbors)
     graph = get_connectivities(
         scratch,
         mode="connectivities",
@@ -326,13 +333,17 @@ def main() -> None:
         calculate_gene_values=True,
         copy=False,
     )
-    icv.tl.compute_cnv_neighbors(cnv_adata, copy=False)
-    cluster_keys = icv.tl.cluster_cnv_resolutions(
-        cnv_adata,
-        resolutions=[0.1, 0.2, 0.3],
-        dendrogram=True,
-        copy=False,
-    )
+    if os.environ.get("CDGE_GPU_PYTHON"):
+        from gpu_bridge import run_gpu
+        cluster_keys = run_gpu(cnv_adata, "post_cnv")
+    else:
+        icv.tl.compute_cnv_neighbors(cnv_adata, copy=False)
+        cluster_keys = icv.tl.cluster_cnv_resolutions(
+            cnv_adata,
+            resolutions=[0.1, 0.2, 0.3],
+            dendrogram=True,
+            copy=False,
+        )
     validate_cnv_chromosomes(cnv_adata)
     output_h5ad = args.out_dir / "adata_cnv.h5ad"
     cnv_adata.write_h5ad(output_h5ad, compression="gzip")

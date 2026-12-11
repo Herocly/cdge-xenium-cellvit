@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -261,12 +262,17 @@ def prepare_label_free_analysis(
     # svd_solver="arpack" 适合大稀疏矩阵；结果存 obsm["X_pca"]，是 03/11 的
     # 分类器特征、03/09 的 cluster 中心距离计算所共用的表达表示。
     n_comps = min(n_pcs, adata.n_vars - 1, adata.n_obs - 1)
-    sc.tl.pca(adata, n_comps=n_comps, svd_solver="arpack", zero_center=True)
-    # ---- 步骤 6：表达 kNN 图 + Leiden 聚类。cluster key 名字里带分辨率，
-    # 避免不同分辨率结果互相覆盖；02/03/09/11 都用 "leiden_res_2.00" 这一列。
-    sc.pp.neighbors(adata, n_neighbors=n_neighbors, n_pcs=n_comps)
+    if os.environ.get("CDGE_GPU_PYTHON"):
+        if (n_comps, n_neighbors, leiden_resolution) != (30, 15, 2.0):
+            raise ValueError("Isolated GPU worker requires 30 PCs, 15 neighbors, resolution 2.0")
+        from gpu_bridge import run_gpu
+        run_gpu(adata, "expression")
+    else:
+        sc.tl.pca(adata, n_comps=n_comps, svd_solver="arpack", zero_center=True)
+        sc.pp.neighbors(adata, n_neighbors=n_neighbors, n_pcs=n_comps)
+        cluster_key = f"leiden_res_{leiden_resolution:.2f}"
+        sc.tl.leiden(adata, resolution=leiden_resolution, key_added=cluster_key)
     cluster_key = f"leiden_res_{leiden_resolution:.2f}"
-    sc.tl.leiden(adata, resolution=leiden_resolution, key_added=cluster_key)
 
     # ---- 步骤 7：provenance 溯源字典 —— 记录所有参数与处理路径，
     # 写进 adata.uns 让输出 h5ad 自解释；official_labels_policy: "not_loaded"

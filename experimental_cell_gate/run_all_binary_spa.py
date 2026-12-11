@@ -85,6 +85,8 @@ def main() -> None:
         "gate_sha256": base.sha(HERE / "binary_spa_e_gate.py"),
         "binary_rule_sha256": base.sha(HERE / "run_selection.py"),
     }
+    if "gpu" in reports:
+        signature["gpu_environment"] = reports["gpu"]
     status_path = out / "status.json"
     if args.resume:
         state = json.loads(status_path.read_text())

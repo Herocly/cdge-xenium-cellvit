@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
@@ -44,6 +45,22 @@ class IntegratedConfigTests(unittest.TestCase):
             payload["samples"][0]["sample_id"] = "B"
             source.write_text(yaml.safe_dump(payload))
             self.assertNotEqual(second, run_name(source, load(source)))
+
+    def test_gpu_run_cannot_reuse_cpu_fingerprint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "labels.csv").write_text("sample_id,cell_id,predicted_class\nA,1,Epithelial\n")
+            source = root / "experiment.yaml"
+            source.write_text(yaml.safe_dump({"experiment_id": "test", "samples": [
+                {"sample_id": "A", "split": "train", "labels_csv": "labels.csv"}]}))
+            gpu_python = root / "gpu_python"
+            gpu_python.write_text("placeholder")
+            config = load(source)
+            with patch.dict("os.environ", {"CDGE_GPU_PYTHON": ""}):
+                cpu_name = run_name(source, config)
+            with patch.dict("os.environ", {"CDGE_GPU_PYTHON": str(gpu_python)}):
+                gpu_name = run_name(source, config)
+            self.assertNotEqual(cpu_name, gpu_name)
 
 
 if __name__ == "__main__":

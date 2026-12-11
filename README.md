@@ -18,6 +18,40 @@ bash scripts/install.sh
 bash scripts/check_install.sh
 ```
 
+### Optional GPU environment for molecular labeling
+
+The optional GPU worker uses a separate Python 3.12 environment for PCA, neighbor graphs, and Leiden clustering in molecular steps 01, 04, and 12. It does not replace the analysis or CNV environments installed above. On a Linux server with an NVIDIA GPU and CUDA 12 support, create it from the repository root:
+
+```bash
+nvidia-smi
+uv venv envs/gpu/.venv --python 3.12
+uv pip install --python envs/gpu/.venv/bin/python \
+  --extra-index-url https://pypi.nvidia.com \
+  "numpy==2.3.5" "numba==0.63.0b1" \
+  "rapids-singlecell-cu12[rapids]==0.18.1" \
+  "cupy-cuda12x==14.2.0" "cudf-cu12==26.10.2" "cuml-cu12==26.10.0" \
+  "leidenalg==0.12.0"
+
+envs/gpu/.venv/bin/python - <<'PY'
+import cupy as cp
+import rapids_singlecell
+
+print("GPU count:", cp.cuda.runtime.getDeviceCount())
+print("GPU calculation:", cp.arange(5).sum().item())
+PY
+```
+
+To run molecular labeling with the GPU worker, use the same experiment YAML as preparation:
+
+```bash
+export CDGE_GPU_PYTHON="$(pwd)/envs/gpu/.venv/bin/python"
+CONFIG=configs/my_experiment.yaml  # replace with your existing YAML path
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage preflight
+envs/cellvit/.venv/bin/python run_pipeline.py --config "$CONFIG" --stage molecular
+```
+
+In the run directory under the YAML's `output_root`, check `molecular/<ID>/run/status.json` for `"status": "completed"` and `molecular/<ID>/labels.csv` before proceeding to `convert`. The molecular runner checks the GPU environment before starting. Without `CDGE_GPU_PYTHON`, it uses the original CPU implementation. When launched through `run_pipeline.py`, GPU runs receive a separate experiment fingerprint so they cannot reuse cached CPU labels. Keep GPU and CPU outputs separate when comparing results: GPU clustering can change the final labels. On TENX94, the GPU candidate completed all 19 molecular steps; its final labels agreed with an earlier GPU prototype for 83.7% of cells.
+
 ---
 
 ## 2. Preprocessing Overview

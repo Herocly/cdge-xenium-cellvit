@@ -8,8 +8,8 @@
     },
     {
       "path": "methods/current/code/01_prepare_label_free_analysis.py",
-      "sha256": "837cddbb789b5c23e1fea1f7ff600e8f2be4d2811ca3f7c9b150c49aff87afe7",
-      "bytes": 19006
+      "sha256": "9e804b882ef592dae13c03bce65d2b0adbaeeefcf4456ce1084dcb0a7be21875",
+      "bytes": 19195
     },
     {
       "path": "methods/current/code/02_build_cluster_evidence.py",
@@ -23,13 +23,13 @@
     },
     {
       "path": "methods/current/code/05_run_insitucnv.py",
-      "sha256": "97bec25d9818aaabf486272efcbbd39b305413dcaed10821d464a0f46e72949c",
-      "bytes": 17858
+      "sha256": "8451b047fcfe1a4389cf2b401710086bff52e3d90d4c7604671384e8cd3d0112",
+      "bytes": 18318
     },
     {
       "path": "methods/current/code/05_run_strict_ci_cnv.py",
-      "sha256": "d9ce122f151f584b40f219a2bf211864b673d23dea39c551837066f184943fa5",
-      "bytes": 15896
+      "sha256": "5d27d8b593c7c41167fd9de139df5ddf95fa21c1218e4901112b514d4d9f6a1c",
+      "bytes": 16356
     },
     {
       "path": "methods/current/code/06_audit_cnv_candidates.py",
@@ -55,6 +55,16 @@
       "path": "methods/current/code/11_export_iterative_pseudolabels.py",
       "sha256": "7125f424546f2ca3ad23f9205180d7f96adda3ebaf58841bb532f5bf840b30fc",
       "bytes": 13273
+    },
+    {
+      "path": "methods/current/code/gpu_bridge.py",
+      "sha256": "ea47291eba4bd78fee04eef5261c6c976fdd1f1027d50a681e527de03e5a4196",
+      "bytes": 3381
+    },
+    {
+      "path": "methods/current/code/gpu_stage_worker.py",
+      "sha256": "0220c74d375df8faa669a67b8e6e43c77be2abbcad1cfcbd13d4af1a86592367",
+      "bytes": 3805
     },
     {
       "path": "methods/current/code/reliability/cluster_evidence_gate.py",
@@ -188,8 +198,8 @@
     },
     {
       "path": "run_all.py",
-      "sha256": "bbdcbabd990c9f59ccadbc7115ad778186e5c24868d381f26fab21f8f0455b64",
-      "bytes": 11713
+      "sha256": "2ce13855f91d0e1d9faa92ae1f1fd90953d14bae26021ba751ada0b7ad24f15e",
+      "bytes": 12791
     },
     {
       "path": "run_stage.py",

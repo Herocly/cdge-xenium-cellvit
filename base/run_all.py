@@ -126,6 +126,21 @@ def preflight(config):
                         "--preparation-mode", config["preparation_mode"], "--organ", config["organ"]]
         result = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE)
         reports[kind] = json.loads(result.stdout)
+    if "CDGE_GPU_PYTHON" in os.environ:
+        gpu_python = os.environ["CDGE_GPU_PYTHON"].strip()
+        if not gpu_python or not Path(gpu_python).is_absolute() or not Path(gpu_python).is_file():
+            raise ValueError("CDGE_GPU_PYTHON must be an absolute path to the GPU environment's Python")
+        probe = (
+            "import json, importlib.metadata as md, cupy as cp, rapids_singlecell; "
+            "count = cp.cuda.runtime.getDeviceCount(); "
+            "assert count > 0 and cp.arange(5).sum().item() == 10; "
+            "print(json.dumps({'python': " + repr(gpu_python) + ", 'device_count': count, "
+            "'rapids_singlecell': md.version('rapids-singlecell-cu12'), "
+            "'cupy': md.version('cupy-cuda12x'), 'cuml': md.version('cuml-cu12')}))"
+        )
+        result = subprocess.run([gpu_python, "-c", probe], check=True, text=True,
+                                stdout=subprocess.PIPE)
+        reports["gpu"] = json.loads(result.stdout.splitlines()[-1])
     return reports
 
 
@@ -144,6 +159,8 @@ def main():
     out = Path(config["output_dir"])
     signature = {"config": config, "input_sha256": sha(Path(config["input_adata"])),
                  "bundle_manifest_sha256": sha(ROOT / "BUNDLE_MANIFEST.json")}
+    if "gpu" in reports:
+        signature["gpu_environment"] = reports["gpu"]
     status_path = out / "status.json"
     if args.resume:
         state = json.loads(status_path.read_text())
