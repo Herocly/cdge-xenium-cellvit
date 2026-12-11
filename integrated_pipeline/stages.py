@@ -87,6 +87,81 @@ def molecular(config: dict, sample: dict, run_dir: Path) -> Path:
     return export
 
 
+def rerun_molecular(sample_root: Path, sample_id: str, first_step: str) -> Path:
+    """Replay a saved molecular plan into a new directory using verified cached outputs."""
+    run = sample_root / "run"
+    state = json.loads((run / "status.json").read_text())
+    if state["status"] not in {"failed", "completed"}:
+        raise ValueError(f"Stop the original molecular run before replaying: {run}")
+    signature = state["signature"]
+    config = signature["config"]
+    if config["dataset_id"] != sample_id or Path(config["output_dir"]).resolve() != run.resolve():
+        raise ValueError(f"Saved molecular configuration does not match {sample_id}: {run}")
+    if digest(Path(config["input_adata"])) != signature["input_sha256"]:
+        raise ValueError("Saved molecular input has changed")
+
+    plan = json.loads((run / "plan.json").read_text())
+    names = [step["name"] for step in plan]
+    if first_step not in names:
+        raise ValueError(f"Unknown molecular step {first_step!r}. Available: {', '.join(names)}")
+    start = names.index(first_step)
+    for step in plan[:start]:
+        record = state["steps"].get(step["name"], {})
+        outputs = record.get("outputs", {})
+        if record.get("status") != "completed" or set(outputs) != set(step["outputs"]):
+            raise ValueError(f"Missing completed cache for {step['name']}")
+        for path, expected in outputs.items():
+            if not Path(path).is_file() or digest(Path(path)) != expected:
+                raise ValueError(f"Cached molecular output missing or changed: {path}")
+
+    retry = Path(tempfile.mkdtemp(prefix=f"rerun_from_{first_step}_", dir=sample_root))
+    old_root = Path(config["output_dir"])
+    downstream = set(names[start:])
+
+    def redirect(argument: str) -> str:
+        path = Path(argument)
+        if path.is_relative_to(old_root):
+            relative = path.relative_to(old_root)
+            if relative.parts and relative.parts[0] in downstream:
+                return str(retry / relative)
+        return argument
+
+    for step in plan[start:]:
+        if any(not Path(redirect(output)).is_relative_to(retry) for output in step["outputs"]):
+            raise ValueError(f"Saved output path cannot be isolated for {step['name']}")
+
+    (retry / "replay.json").write_text(json.dumps({
+        "source_run": str(run), "rerun_from": first_step, "reused_steps": names[:start],
+        "cached_signature": signature,
+        "neoplastic_evidence_source_sha256": digest(
+            HANDOFF / "base/methods/current/code/09_build_neoplastic_evidence_ablation.py"
+        ),
+    }, indent=2) + "\n")
+    print(f"Molecular rerun {sample_id}: {retry}", file=sys.stderr, flush=True)
+    for step in plan[start:]:
+        name = step["name"]
+        log = retry / f"{name}.log"
+        print(f"{name}: {log}", file=sys.stderr, flush=True)
+        if "copy_input" in step:
+            target = Path(redirect(step["outputs"][0]))
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(step["copy_input"], target)
+        else:
+            call([redirect(arg) for arg in step["command"]], log)
+        for output in map(redirect, step["outputs"]):
+            if not Path(output).is_file():
+                raise FileNotFoundError(output)
+
+    predictions = redirect(str(old_root / "18_full_input_predictions/all_input_predictions_no_official_labels.csv"))
+    export = retry / "labels.csv"
+    call([config["analysis_python"], str(HANDOFF / "tools/export_molecular_labels.py"),
+          "--predictions", predictions, "--adata", config["input_adata"],
+          "--sample-id", sample_id, "--out", str(export)], retry / "export.log")
+    if not export.is_file():
+        raise FileNotFoundError(export)
+    return export
+
+
 def convert(config: dict, sample: dict, labels_csv: Path, run_dir: Path) -> Path:
     sid = sample["sample_id"]
     scope = "all" if sample.get("patch_index") is None else f"patch{int(sample['patch_index']):05d}"

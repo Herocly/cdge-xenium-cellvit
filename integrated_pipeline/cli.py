@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from .config import load, run_name, jsonable
-from .stages import molecular, convert, validate, assemble
+from .stages import molecular, rerun_molecular, convert, validate, assemble
 from .audit import inspect_sample
 from .prepare import prepare_samples
 
@@ -28,8 +28,23 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--stage", choices=("all", "prepare", "preflight", "molecular", "convert", "check", "assemble", "train", "evaluate", "smoke"), default="all")
+    parser.add_argument("--rerun-from", metavar="STEP", help="Rerun molecular from a saved step, preserving its earlier cache")
+    parser.add_argument("--sample-id", help="Select one sample for --rerun-from")
     args = parser.parse_args()
+    if args.rerun_from and args.stage != "molecular":
+        parser.error("--rerun-from requires --stage molecular")
+    if args.sample_id and not args.rerun_from:
+        parser.error("--sample-id requires --rerun-from")
     config = load(args.config)
+    if args.rerun_from:
+        samples = [s for s in config["samples"] if not args.sample_id or s["sample_id"] == args.sample_id]
+        if len(samples) != 1:
+            parser.error("--rerun-from needs exactly one sample; use --sample-id from the YAML")
+        run_dir = config["output_root"] / run_name(args.config, config)
+        sample = samples[0]
+        labels = rerun_molecular(run_dir / "molecular" / sample["sample_id"], sample["sample_id"], args.rerun_from)
+        print(json.dumps({sample["sample_id"]: str(labels)}, indent=2))
+        return
     if args.stage == "prepare":
         report = prepare_samples(config)
         if any(item["problems"] for item in report.values()):
