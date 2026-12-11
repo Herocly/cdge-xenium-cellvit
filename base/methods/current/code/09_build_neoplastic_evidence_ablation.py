@@ -212,18 +212,51 @@ def main() -> None:
     variant_a = tumor_evidence & ~has_strong_normal_evidence & ~reference
     # B: CNV is a self-contained diagnostic only, not a final label.
     #    B = CNV 幅值异常；剖面一致性只作审计，不参与候选筛选。
-    variant_b = cnv_abnormal
-    # C: distinct gene and CNV computations agree; statistical independence is not assumed.
-    #    C = A 且 B —— 基因与 CNV 两种独立计算相互印证（不假设统计独立）
-    variant_c = variant_a & variant_b
-    # D: require coherent spatial organization and a reasonably stable
-    # expression cluster as additional safeguards.
-    #    D = C + 空间组织连贯 + 表达 cluster 结构稳定（最保守，07 导出当种子）
-    variant_d = (
-        variant_c
-        & (cell_spatial_consistency >= 0.50)
-        & (cell_structural_score >= 0.50)
-    )
+    # variant_b = cnv_abnormal
+    # # C: distinct gene and CNV computations agree; statistical independence is not assumed.
+    # #    C = A 且 B —— 基因与 CNV 两种独立计算相互印证（不假设统计独立）
+    # variant_c = variant_a & variant_b
+    # # D: require coherent spatial organization and a reasonably stable
+    # # expression cluster as additional safeguards.
+    # #    D = C + 空间组织连贯 + 表达 cluster 结构稳定（最保守，07 导出当种子）
+    # variant_d = (
+    #     variant_c
+    #     & (cell_spatial_consistency >= 0.50)
+    #     & (cell_structural_score >= 0.50)
+    # )
+    # New version Ema: sometimes the cutoff may be too aggressive. This implementation try to relax it (push quantile from 0.99 towards 0.95 and stops at the first occurrance where count > 0)
+    def evaluate_cnv_quantile(q: float):
+        cutoff = float(np.quantile(cnv_amplitude[reference], q))
+        abnormal = cnv_amplitude > cutoff
+        v_b = abnormal
+        v_c = variant_a & v_b
+        v_d = (
+            v_c
+            & (cell_spatial_consistency >= 0.50)
+            & (cell_structural_score >= 0.50)
+        )
+        return cutoff, abnormal, v_b, v_c, v_d
+
+    selected_quantile = float(args.cnv_reference_quantile)
+    cnv_cutoff, cnv_abnormal, variant_b, variant_c, variant_d = evaluate_cnv_quantile(selected_quantile)
+
+    if int(variant_d.sum()) == 0:
+        found = False
+        for q in [0.98, 0.97, 0.96, 0.95, 0.90]:
+            if q >= selected_quantile:
+                continue
+            cutoff_q, abnormal_q, vb_q, vc_q, vd_q = evaluate_cnv_quantile(q)
+            n_cells = int(vd_q.sum())
+            if n_cells > 0:
+                selected_quantile = q
+                cnv_cutoff, cnv_abnormal, variant_b, variant_c, variant_d = (
+                    cutoff_q, abnormal_q, vb_q, vc_q, vd_q
+                )
+                print(f"First quantile with n. cells > 0 = {q} (n_cells={n_cells})")
+                found = True
+                break
+        if not found:
+            print("No cells in fallback quantiles (0.98 - 0.90)") 
 
     # ---- 第 6 段：写出三份产物 ——
     # ① 逐细胞证据表（所有原始证据列 + variant A/B/C/D 布尔列，
