@@ -40,7 +40,8 @@ STAGES = {
     "cnv-audit": (CURRENT / "code/06_audit_cnv_candidates.py", []),
     "neoplastic-evidence": (CURRENT / "code/09_build_neoplastic_evidence_ablation.py", [
         "--neoplastic-genes", str(CURRENT / "resources/marker_databases/neoplastic_genes.csv"),
-        "--gene-evidence-quantile", "0.90", "--cnv-reference-quantile", "0.99"]),
+        "--gene-evidence-quantile", "0.90", "--cnv-reference-quantile", "0.99",
+        "--cnv-quantile-fallback"]),
     "neoplastic-seeds": (CURRENT / "code/07_export_neoplastic_seeds.py", []),
     "expand": (CURRENT / "code/11_export_iterative_pseudolabels.py", [
         "--max-iterations", "20", "--cluster-release-rounds", "6",

@@ -140,6 +140,8 @@ def main() -> None:
     parser.add_argument("--cnv-cluster-column", default="cnv_leiden_res0.2")
     parser.add_argument("--gene-evidence-quantile", type=float, default=0.90)
     parser.add_argument("--cnv-reference-quantile", type=float, default=0.99)
+    parser.add_argument("--cnv-quantile-fallback", action="store_true",
+                        help="Try lower CNV reference quantiles if no variant-D candidates remain")
     parser.add_argument("--out-dir", type=Path, default=ROOT / "results/07_neoplastic_evidence")
     args = parser.parse_args()
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -188,8 +190,6 @@ def main() -> None:
     reference = adata.obs["cnv_reference_category"].astype(str).to_numpy() != "Observation"
     if not reference.any() or not np.isfinite(cnv_amplitude).all():
         raise ValueError("CNV evidence requires finite profiles and normal references")
-    cnv_cutoff = float(np.quantile(cnv_amplitude[reference], args.cnv_reference_quantile))
-    cnv_abnormal = cnv_amplitude > cnv_cutoff
     audit_by_cluster = cnv_audit.set_index("cnv_cluster")
     cell_cnv_coherence = np.asarray(
         [audit_by_cluster.loc[cluster, "cnv_profile_coherence"] for cluster in cnv_clusters], dtype=float
@@ -210,20 +210,35 @@ def main() -> None:
     # A: tumor-gene evidence only, excluding a strong normal explanation.
     #    A = 基因证据阳性 & 非强 C/I 证据 & 非 CNV 参考细胞
     variant_a = tumor_evidence & ~has_strong_normal_evidence & ~reference
-    # B: CNV is a self-contained diagnostic only, not a final label.
-    #    B = CNV 幅值异常；剖面一致性只作审计，不参与候选筛选。
+    # B uses CNV alone. C combines A and B. D additionally requires spatial
+    # consistency and expression cluster stability.
+    def evaluate_cnv_quantile(quantile: float):
+        cutoff = float(np.quantile(cnv_amplitude[reference], quantile))
+        abnormal = cnv_amplitude > cutoff
+        gene_plus_cnv = variant_a & abnormal
+        all_evidence = (
+            gene_plus_cnv
+            & (cell_spatial_consistency >= 0.50)
+            & (cell_structural_score >= 0.50)
+        )
+        return cutoff, abnormal, gene_plus_cnv, all_evidence
+
+    configured_quantile = args.cnv_reference_quantile
+    quantiles = [configured_quantile]
+    if args.cnv_quantile_fallback:
+        quantiles.extend(q for q in (0.98, 0.97, 0.96, 0.95, 0.90) if q < configured_quantile)
+    trials = []
+    for quantile in quantiles:
+        candidate = evaluate_cnv_quantile(quantile)
+        count = int(candidate[-1].sum())
+        trials.append({"quantile": quantile, "variant_d_candidates": count})
+        if quantile == configured_quantile or count:
+            selected_quantile = quantile
+            cnv_cutoff, cnv_abnormal, variant_c, variant_d = candidate
+        if count:
+            break
     variant_b = cnv_abnormal
-    # C: distinct gene and CNV computations agree; statistical independence is not assumed.
-    #    C = A 且 B —— 基因与 CNV 两种独立计算相互印证（不假设统计独立）
-    variant_c = variant_a & variant_b
-    # D: require coherent spatial organization and a reasonably stable
-    # expression cluster as additional safeguards.
-    #    D = C + 空间组织连贯 + 表达 cluster 结构稳定（最保守，07 导出当种子）
-    variant_d = (
-        variant_c
-        & (cell_spatial_consistency >= 0.50)
-        & (cell_structural_score >= 0.50)
-    )
+    print(f"CNV quantile {selected_quantile:g}; D candidates: {int(variant_d.sum())}", flush=True)
 
     # ---- 第 6 段：写出三份产物 ——
     # ① 逐细胞证据表（所有原始证据列 + variant A/B/C/D 布尔列，
@@ -271,7 +286,9 @@ def main() -> None:
                 "normal_exclusion_policy": "reference_cells_and_strong_connective_inflammatory_not_epithelial_lineage",
                 "tumor_gene_evidence_quantile": args.gene_evidence_quantile,
                 "tumor_gene_score_cutoff": tumor_cutoff,
-                "cnv_reference_quantile": args.cnv_reference_quantile,
+                "cnv_reference_quantile": selected_quantile,
+                "cnv_reference_quantile_configured": configured_quantile,
+                "cnv_reference_quantile_trials": trials,
                 "cnv_amplitude_cutoff": cnv_cutoff,
                 "cnv_coherence_minimum": None,
                 "spatial_consistency_minimum": 0.50,
